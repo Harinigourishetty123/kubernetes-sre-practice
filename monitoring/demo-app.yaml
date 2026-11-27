@@ -1,0 +1,213 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sre-demo
+  labels:
+    name: sre-demo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-app-code
+  namespace: sre-demo
+data:
+  app.py: |-
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    requests_total = 0
+    errors_total = 0
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            global requests_total, errors_total
+            requests_total += 1
+            if self.path == "/metrics":
+                body = (
+                    "# HELP demo_requests_total Total HTTP requests.\n"
+                    "# TYPE demo_requests_total counter\n"
+                    f"demo_requests_total {requests_total}\n"
+                    "# HELP demo_errors_total Total failed requests.\n"
+                    "# TYPE demo_errors_total counter\n"
+                    f"demo_errors_total {errors_total}\n"
+                    "# HELP demo_up Demo app is running.\n"
+                    "# TYPE demo_up gauge\n"
+                    "demo_up 1\n"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+            elif self.path == "/fail":
+                errors_total += 1
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    ThreadingHTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-app
+  namespace: sre-demo
+  labels:
+    app: demo-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: demo-app
+  template:
+    metadata:
+      labels:
+        app: demo-app
+    spec:
+      containers:
+        - name: demo-app
+          image: python:3.12-alpine
+          command: ["python", "/app/app.py"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: code
+              mountPath: /app
+      volumes:
+        - name: code
+          configMap:
+            name: demo-app-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-app
+  namespace: sre-demo
+  labels:
+    app: demo-app
+spec:
+  selector:
+    app: demo-app
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: demo-app
+  namespace: monitoring
+  labels:
+    app: demo-app
+    release: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - sre-demo
+  selector:
+    matchLabels:
+      app: demo-app
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: demo-app-rules
+  namespace: monitoring
+  labels:
+    app: demo-app
+    release: monitoring
+spec:
+  groups:
+    - name: sre-demo.rules
+      rules:
+        - alert: DemoAppTargetDown
+          expr: up{job="demo-app"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Demo app target {{ $labels.instance }} is down"
+            description: "Prometheus has been unable to scrape {{ $labels.instance }} for 1 minute."
+        - alert: DemoAppErrors
+          expr: sum(rate(demo_errors_total[5m])) > 0.2
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Demo app error rate is high"
+            description: "More than 0.2 errors/sec over the last 5 minutes. Try deleting a demo pod or calling /fail."
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-demo-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  sre-demo-dashboard.json: |-
+    {
+      "uid": "sre-demo-app",
+      "title": "SRE Practice / Demo App",
+      "tags": ["sre-practice", "demo"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "refresh": "10s",
+      "time": {"from": "now-30m", "to": "now"},
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Request rate (req/s)",
+          "gridPos": {"h": 6, "w": 6, "x": 0, "y": 0},
+          "targets": [{"expr": "sum(rate(demo_requests_total[5m]))", "refId": "A"}]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Error rate (err/s)",
+          "gridPos": {"h": 6, "w": 6, "x": 6, "y": 0},
+          "targets": [{"expr": "sum(rate(demo_errors_total[5m]))", "refId": "A"}]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Requests by pod",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
+          "targets": [{"expr": "sum by (pod) (rate(demo_requests_total[1m]))", "refId": "A"}]
+        }
+      ]
+    }

@@ -1,0 +1,107 @@
+# Values for prometheus-community/kube-prometheus-stack
+# Tuned for a single-node k3s lab inside a resource-constrained container.
+
+# ---------------------------------------------------------------- Prometheus
+prometheus:
+  service:
+    type: NodePort
+    nodePort: 30090
+    port: 9090
+
+  prometheusSpec:
+    retention: 7d
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    replicas: 1
+
+    # Persist TSDB data on the host via k3s' local-path provisioner.
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 5Gi
+
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1536Mi
+
+# --------------------------------------------------------------- Alertmanager
+alertmanager:
+  service:
+    type: NodePort
+    nodePort: 30093
+    port: 9093
+
+  alertmanagerSpec:
+    replicas: 1
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 256Mi
+
+# -------------------------------------------------------------------- Grafana
+grafana:
+  enabled: true
+  # LAB-ONLY credentials. Override with install-monitoring.sh / GRAFANA_ADMIN_PASSWORD.
+  adminPassword: admin
+  defaultDashboardsEnabled: true
+
+  service:
+    type: NodePort
+    nodePort: 30000
+    port: 80
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 512Mi
+
+  # Dashboards in ConfigMaps labelled grafana_dashboard: "1" are auto-loaded.
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+    datasources:
+      enabled: true
+
+# ------------------------------------------------------------ Support pods
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
